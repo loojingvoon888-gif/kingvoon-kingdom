@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>Minecraft Strike Online - 联机狩猎版</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #87CEEB; font-family: 'Arial'; }
+        #ui {
+            position: fixed; top: 10px; left: 10px; color: white;
+            background: rgba(0,0,0,.8); padding: 18px; border-radius: 12px;
+            pointer-events: none; line-height: 1.7; z-index: 10; border: 1px solid rgba(255,255,255,0.2);
+        }
+        /* 联机控制面板 - 允许交互 */
+        #mp-panel {
+            position: fixed; bottom: 20px; left: 20px; background: rgba(0,0,0,0.8);
+            padding: 15px; border-radius: 10px; color: white; z-index: 20; pointer-events: auto;
+            border: 1px solid #2ecc71;
+        }
+        #crosshair {
+            position: fixed; top: 50%; left: 50%;
+            transform: translate(-50%, -50%); color: white;
+            font-size: 28px; pointer-events: none; z-index: 10;
+        }
+        .tag { color: #ffeb3b; font-weight: bold; }
+        #buff-notice { color: #ff4757; font-weight: bold; display: none; }
+        input { padding: 5px; border-radius: 4px; border: none; width: 140px; outline: none; }
+        button { padding: 5px 10px; cursor: pointer; background: #2ecc71; color: white; border: none; border-radius: 4px; }
+    </style>
+</head>
+<body>
+
+<div id="ui">
+    <b style="font-size:1.3em; color: #2ecc71">Minecraft Strike: 多人版</b><br>
+    <hr style="border:0; border-top:1px solid rgba(255,255,255,0.2); margin: 10px 0;">
+    WASD: 移动 | F: 视角 | 1-4: 季节<br>
+    左键: 击杀村民/羊 | <span id="buff-notice">⚡ 移速爆发中!</span><br>
+    <span id="seasonText">当前环境: <span class="tag" id="curS">春天</span></span>
+</div>
+
+<div id="mp-panel">
+    <div style="font-size:12px; margin-bottom:5px;">我的ID (发给朋友):</div>
+    <b id="my-id" style="color:#2ecc71; word-break:break-all; font-size:14px;">正在获取...</b>
+    <div style="margin-top:10px;">
+        <input type="text" id="peer-id-input" placeholder="输入朋友的ID">
+        <button onclick="connectToPeer()">加入他</button>
+    </div>
+    <div id="conn-status" style="font-size:11px; margin-top:5px; color:#aaa;">未连接</div>
+</div>
+
+<div id="crosshair">+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128/examples/js/controls/PointerLockControls.js"></script>
+<script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+
+<script>
+// ===== 1. 联机模块 (MP) =====
+let peer, conn;
+let otherPlayers = {}; // 存放其他人的模型数据
+
+function initMP() {
+    peer = new Peer(); 
+    peer.on('open', id => document.getElementById('my-id').innerText = id);
+    // 别人连我
+    peer.on('connection', c => setupConn(c));
+}
+
+function connectToPeer() {
+    const targetId = document.getElementById('peer-id-input').value;
+    if (targetId) setupConn(peer.connect(targetId));
+}
+
+function setupConn(c) {
+    conn = c;
+    conn.on('open', () => {
+        document.getElementById('conn-status').innerText = "已连接到朋友!";
+        document.getElementById('conn-status').style.color = "#2ecc71";
+    });
+    // 核心：收到对方发来的位置
+    conn.on('data', data => {
+        if (!otherPlayers[data.id]) {
+            otherPlayers[data.id] = createPerson(0xe67e22); // 橙色区分朋友
+            scene.add(otherPlayers[data.id].group);
+        }
+        let p = otherPlayers[data.id];
+        p.group.position.set(data.x, data.y, data.z);
+        p.group.rotation.y = data.ry;
+        // 简单的肢体动画同步
+        if(data.moving) {
+            let s = Math.sin(Date.now()*0.008)*0.6;
+            p.armL.rotation.x = s; p.armR.rotation.x = -s;
+            p.legL.rotation.x = -s; p.legR.rotation.x = s;
+        }
+    });
+}
+
+// ===== 2. 环境初始化 =====
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+document.body.appendChild(renderer.domElement);
+
+const ambientLight = new THREE.AmbientLight(0xffffff, 0.9);
+scene.add(ambientLight);
+const sun = new THREE.DirectionalLight(0xffffff, 0.4);
+sun.position.set(20, 40, 20);
+scene.add(sun);
+
+const controls = new THREE.PointerLockControls(camera, document.body);
+// 修正：点击输入框不锁定视角
+document.body.onclick = (e) => { 
+    if(e.target.tagName !== 'INPUT' && e.target.tagName !== 'BUTTON') controls.lock(); 
+};
+
+// ===== 3. 材质与模型 =====
+const matGeo = new THREE.BoxGeometry(1, 1, 1);
+const mat = {
+    grass: new THREE.MeshLambertMaterial({ color: 0x2ecc71 }),
+    dirt: new THREE.MeshLambertMaterial({ color: 0x8b5a2b }),
+    wood: new THREE.MeshLambertMaterial({ color: 0x6d4c41 }),
+    leaf: new THREE.MeshLambertMaterial({ color: 0x27ae60, transparent: true, opacity: 0.9 }),
+    roof: new THREE.MeshLambertMaterial({ color: 0x8b0000 }),
+    skin: new THREE.MeshLambertMaterial({ color: 0xffdbac }),
+    cloth: new THREE.MeshLambertMaterial({ color: 0x3498db }),
+    gun: new THREE.MeshPhongMaterial({ color: 0x111111 }),
+    wool: new THREE.MeshLambertMaterial({ color: 0xffffff }),
+    meat: new THREE.MeshLambertMaterial({ color: 0xff4757 })
+};
+
+const seasonData = {
+    1: { name: "春天", grass: 0x2ecc71, leaf: 0x27ae60, sky: 0x87CEEB },
+    2: { name: "夏天", grass: 0x228b22, leaf: 0x004d00, sky: 0x00BFFF },
+    3: { name: "秋天", grass: 0xd4a017, leaf: 0x8b4513, sky: 0xffa500 },
+    4: { name: "冬天", grass: 0xffffff, leaf: 0xffffff, sky: 0xadd8e6 }
+};
+
+function changeSeason(id) {
+    const s = seasonData[id]; if(!s) return;
+    mat.grass.color.setHex(s.grass);
+    mat.leaf.color.setHex(s.leaf);
+    scene.background = new THREE.Color(s.sky);
+    document.getElementById('curS').innerText = s.name;
+}
+
+function createPerson(color = 0x3498db) {
+    const group = new THREE.Group();
+    const cMat = color === 0x3498db ? mat.cloth : new THREE.MeshLambertMaterial({color: color});
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.9, 0.3), cMat);
+    body.position.y = 1.05;
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.4, 0.4), mat.skin);
+    head.position.y = 1.7;
+    const limbGeo = new THREE.BoxGeometry(0.22, 0.7, 0.22);
+    const armL = new THREE.Mesh(limbGeo, mat.skin); armL.position.set(-0.45, 1.1, 0);
+    const armR = new THREE.Mesh(limbGeo, mat.skin); armR.position.set(0.45, 1.1, 0);
+    const legL = new THREE.Mesh(limbGeo, mat.skin); legL.position.set(-0.15, 0.35, 0);
+    const legR = new THREE.Mesh(limbGeo, mat.skin); legR.position.set(0.15, 0.35, 0);
+    group.add(body, head, armL, armR, legL, legR);
+    return { group, armL, armR, legL, legR };
+}
+
+function createSheep() {
+    const group = new THREE.Group();
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.6, 0.9), mat.wool);
+    body.position.y = 0.6;
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.4, 0.4), mat.wool);
+    head.position.set(0, 0.8, 0.5);
+    const lGeo = new THREE.BoxGeometry(0.15, 0.4, 0.15);
+    const l1 = new THREE.Mesh(lGeo, mat.wool); l1.position.set(0.2, 0.2, 0.3);
+    const l2 = new THREE.Mesh(lGeo, mat.wool); l2.position.set(-0.2, 0.2, 0.3);
+    const l3 = new THREE.Mesh(lGeo, mat.wool); l3.position.set(0.2, 0.2, -0.3);
+    const l4 = new THREE.Mesh(lGeo, mat.wool); l4.position.set(-0.2, 0.2, -0.3);
+    group.add(body, head, l1, l2, l3, l4);
+    return group;
+}
+
+const gunGroup = new THREE.Group();
+const barrel = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 0.9), mat.gun);
+const scope = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.06, 0.25), mat.gun);
+scope.position.set(0, 0.08, 0.15);
+gunGroup.add(barrel, scope);
+camera.add(gunGroup);
+gunGroup.position.set(0.35, -0.35, -0.7);
+scene.add(camera);
+
+const player = createPerson();
+scene.add(player.group);
+player.group.position.set(0, 10, 0);
+
+// ===== 4. 地形逻辑 (全保留) =====
+let worldMap = {}, villagers = [], sheeps = [], meats = [], chunks = {};
+const CHUNK = 16;
+
+function getHeight(x, z) { return Math.floor(Math.sin(x*0.05)*6 + Math.cos(z*0.05)*6 + Math.sin((x+z)*0.03)*4); }
+function block(x, y, z, type) {
+    const key = `${Math.round(x)},${Math.round(y)},${Math.round(z)}`;
+    if(worldMap[key]) return;
+    const m = new THREE.Mesh(matGeo, mat[type]);
+    m.position.set(x, y, z);
+    scene.add(m);
+    worldMap[key] = type;
+}
+
+function tree(x, y, z) {
+    for(let i=1; i<5; i++) block(x, y+i, z, "wood");
+    for(let ix=-1; ix<=1; ix++) for(let iz=-1; iz<=1; iz++) {
+        block(x+ix, y+4, z+iz, "leaf");
+        block(x+ix, y+5, z+iz, "leaf");
+    }
+}
+
+function house(x, y, z) {
+    for(let i=0; i<5; i++) for(let j=0; j<5; j++) {
+        for(let h=1; h<4; h++) {
+            if (i === 2 && j === 0 && h < 3) continue; // 门
+            if(i==0 || j==0 || i==4 || j==4) block(x+i, y+h, z+j, "wood");
+        }
+        block(x+i, y+4, z+j, "roof");
+    }
+}
+
+function chunk(cx, cz) {
+    let id = cx + "," + cz;
+    if(chunks[id]) return;
+    chunks[id] = true;
+    for(let x=0; x<CHUNK; x++) for(let z=0; z<CHUNK; z++) {
+        let wx = cx*CHUNK + x, wz = cz*CHUNK + z;
+        let y = getHeight(wx, wz);
+        block(wx, y, wz, "grass");
+        block(wx, y-1, wz, "dirt");
+        if(Math.random() < 0.005) tree(wx, y, wz);
+        if(Math.random() < 0.001) {
+            house(wx, y, wz);
+            let v = createPerson();
+            v.group.position.set(wx+2, y+1, wz+2);
+            v.vel = new THREE.Vector3((Math.random()-0.5)*0.03, 0, (Math.random()-0.5)*0.03);
+            scene.add(v.group);
+            villagers.push(v);
+        }
+        if(Math.random() < 0.003) {
+            let s = createSheep(); s.position.set(wx, y+1, wz);
+            s.vel = new THREE.Vector3((Math.random()-0.5)*0.02, 0, (Math.random()-0.5)*0.02);
+            scene.add(s); sheeps.push(s);
+        }
+    }
+}
+
+// ===== 5. 核心逻辑与动画 =====
+let keys = {}, vy = 0, thirdPerson = false, moveSpeed = 0.3, buffActive = false;
+window.addEventListener("keydown", e => {
+    keys[e.key.toLowerCase()] = true;
+    if(e.key === "f") thirdPerson = !thirdPerson;
+    if(seasonData[e.key]) changeSeason(e.key);
+});
+window.addEventListener("keyup", e => keys[e.key.toLowerCase()] = false);
+
+window.addEventListener("mousedown", () => {
+    if(!controls.isLocked) return;
+    gunGroup.position.z += 0.1; setTimeout(() => gunGroup.position.z -= 0.1, 50);
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera({x:0, y:0}, camera);
+    const hitV = ray.intersectObjects(villagers.map(v => v.group), true);
+    if(hitV.length > 0) {
+        let obj = hitV[0].object.parent;
+        obj.rotation.x = Math.PI/2; setTimeout(() => scene.remove(obj), 1000);
+    }
+    const hitS = ray.intersectObjects(sheeps, true);
+    if(hitS.length > 0) {
+        let s = hitS[0].object.parent;
+        let meat = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.2, 0.3), mat.meat);
+        meat.position.copy(s.position); scene.add(meat); meats.push(meat);
+        scene.remove(s); sheeps = sheeps.filter(item => item !== s);
+    }
+});
+
+function animate() {
+    requestAnimationFrame(animate);
+    let time = Date.now() * 0.008;
+
+    if(controls.isLocked) {
+        let dir = new THREE.Vector3();
+        camera.getWorldDirection(dir); dir.y = 0; dir.normalize();
+        let side = new THREE.Vector3().crossVectors(dir, new THREE.Vector3(0,1,0)).normalize();
+        let moving = false;
+        let prevPos = player.group.position.clone();
+
+        if(keys["w"]) { player.group.position.addScaledVector(dir, moveSpeed); moving = true; }
+        if(keys["s"]) { player.group.position.addScaledVector(dir, -moveSpeed); moving = true; }
+        if(keys["a"]) { player.group.position.addScaledVector(side, moveSpeed); moving = true; }
+        if(keys["d"]) { player.group.position.addScaledVector(side, -moveSpeed); moving = true; }
+
+        let ix = Math.round(player.group.position.x), iz = Math.round(player.group.position.z);
+        if(worldMap[`${ix},${Math.round(player.group.position.y+0.1)},${iz}`]) player.group.position.copy(prevPos);
+
+        vy -= 0.015; player.group.position.y += vy;
+        let g = getHeight(ix, iz);
+        if(player.group.position.y < g + 1.05) {
+            player.group.position.y = g + 1.05; vy = 0;
+            if(keys[" "]) vy = 0.3;
+        }
+
+        // 吃肉
+        meats.forEach((m, i) => {
+            if(player.group.position.distanceTo(m.position) < 1.2) {
+                scene.remove(m); meats.splice(i, 1);
+                if(!buffActive) {
+                    buffActive = true; moveSpeed = 0.6;
+                    document.getElementById('buff-notice').style.display = 'inline';
+                    setTimeout(() => { moveSpeed = 0.3; buffActive = false; document.getElementById('buff-notice').style.display = 'none'; }, 10000);
+                }
+            }
+        });
+
+        // 手脚动画
+        if(moving) {
+            let s = Math.sin(time)*0.6;
+            player.armL.rotation.x = s; player.armR.rotation.x = -s;
+            player.legL.rotation.x = -s; player.legR.rotation.x = s;
+        }
+
+        // 发送坐标给朋友
+        if (conn && conn.open) {
+            conn.send({ id: peer.id, x: player.group.position.x, y: player.group.position.y, z: player.group.position.z, ry: player.group.rotation.y, moving: moving });
+        }
+
+        // AI移动
+        [...sheeps, ...villagers].forEach(v => {
+            let target = v.group || v;
+            if(target.rotation.x === 0) {
+                target.position.add(v.vel || new THREE.Vector3(0,0,0));
+                target.position.y = getHeight(Math.round(target.position.x), Math.round(target.position.z)) + (v.group ? 1.05 : 0.6);
+                if(Math.random() < 0.02) v.vel.set((Math.random()-0.5)*0.04, 0, (Math.random()-0.5)*0.04);
+            }
+        });
+
+        let cx = Math.floor(player.group.position.x/CHUNK), cz = Math.floor(player.group.position.z/CHUNK);
+        for(let i=-1; i<=1; i++) for(let j=-1; j<=1; j++) chunk(cx+i, cz+j);
+
+        if(thirdPerson) {
+            let camOffset = new THREE.Vector3(0, 2, 5).applyQuaternion(camera.quaternion);
+            camera.position.copy(player.group.position).add(camOffset);
+            player.group.visible = true; gunGroup.visible = false;
+            player.group.rotation.y = camera.rotation.y;
+        } else {
+            camera.position.copy(player.group.position).setY(player.group.position.y + 0.7);
+            player.group.visible = false; gunGroup.visible = true;
+            player.group.rotation.y = camera.rotation.y;
+        }
+    }
+    renderer.render(scene, camera);
+}
+
+changeSeason(1);
+initMP();
+animate();
+</script>
+</body>
+</html>
